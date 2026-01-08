@@ -1,65 +1,96 @@
-import Image from "next/image";
+import { Suspense } from "react";
+import { getIssues, getProjects, getProjectStatuses } from "@/lib/jira";
+import { ProjectSelector } from "@/components/project-selector";
+import { IssueCard } from "@/components/issue-card";
+import { IssueFilters } from "@/components/issue-filters";
+import { Skeleton } from "@/components/ui/skeleton";
 
-export default function Home() {
+interface PageProps {
+  searchParams: Promise<{ project?: string; status?: string }>;
+}
+
+export default async function Home(props: PageProps) {
+  const searchParams = await props.searchParams;
+  const projectKey = searchParams.project;
+  const status = searchParams.status;
+  const allProjects = await getProjects();
+  
+  // Filter to only show specific projects
+  const allowedProjectKeys = ['SCX', 'STX', 'SYNTAXHELP'];
+  const projects = allProjects.filter(project => allowedProjectKeys.includes(project.key));
+  
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <main className="container mx-auto p-4 md:p-8">
+      <div className="flex flex-col md:flex-row justify-between items-center mb-8 gap-4">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">Jira Issues</h1>
+          <p className="text-muted-foreground mt-1">
+            {projectKey ? `Showing issues for project ${projectKey}` : "Select a project to view issues"}
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+        <ProjectSelector initialProjects={projects} />
+      </div>
+
+      <div className="mt-8">
+        {!projectKey ? (
+          <div className="text-center py-20 bg-slate-50 rounded-lg border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
+            <h2 className="text-xl font-semibold mb-2">No Project Selected</h2>
+            <p className="text-slate-500">Please enter a Jira project key above to fetch issues.</p>
+          </div>
+        ) : (
+          <Suspense fallback={<IssuesSkeleton />}>
+            <IssueList projectKey={projectKey} status={status} />
+          </Suspense>
+        )}
+      </div>
+    </main>
+  );
+}
+
+async function IssueList({ projectKey, status }: { projectKey: string; status?: string }) {
+  // Fetch issues with server-side filtering and recursive pagination (to get all)
+  const issues = await getIssues(projectKey, status, 500); // 500 is just a safety max if recursion has a limit, but here it acts as 'maxResults' param which we used for pagination batch size in previous attempts, but now updated to be robust loop.
+
+  // Fetch available statuses for the project to populate the filter
+  const helperStatuses = await getProjectStatuses(projectKey);
+  const uniqueStatuses = helperStatuses.map(s => s.name).sort();
+
+  if (issues.length === 0) {
+    return (
+      <div className="space-y-6">
+        <IssueFilters availableStatuses={uniqueStatuses} />
+        <div className="text-center py-10">
+          <p>No issues found for project {projectKey} with status "{status || 'All'}".</p>
         </div>
-      </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <IssueFilters availableStatuses={uniqueStatuses} />
+      
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        {issues.map((issue) => (
+          <IssueCard key={issue.id} issue={issue} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function IssuesSkeleton() {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+      {Array.from({ length: 8 }).map((_, i) => (
+        <div key={i} className="flex flex-col space-y-3">
+          <Skeleton className="h-[125px] w-full rounded-xl" />
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-[250px]" />
+            <Skeleton className="h-4 w-[200px]" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
